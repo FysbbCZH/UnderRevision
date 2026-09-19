@@ -2,3 +2,5 @@
 *.log
 
 /.venv/
+/.idea/
+*/.DS_store
