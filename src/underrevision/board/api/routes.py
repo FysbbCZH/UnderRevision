@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, Response, status
 
-from underrevision.api.schemas import (
+from underrevision.board.api.schemas import (
     BoardListResponse,
     BoardNameRequest,
     BoardResponse,
@@ -73,4 +73,3 @@ def delete_board(
 
     service.delete_board(board_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-

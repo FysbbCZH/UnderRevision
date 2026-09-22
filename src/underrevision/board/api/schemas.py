@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from underrevision.board.models import BoardRecord
+from underrevision.models.board.board import BoardRecord
 
 
 class BoardNameRequest(BaseModel):
@@ -40,17 +40,3 @@ class BoardListResponse(BaseModel):
 
     items: list[BoardResponse]
     total: int = Field(ge=0)
-
-
-class ErrorDetail(BaseModel):
-    """稳定的业务错误详情。"""
-
-    code: str
-    message: str
-
-
-class ErrorResponse(BaseModel):
-    """统一错误信封。"""
-
-    error: ErrorDetail
-

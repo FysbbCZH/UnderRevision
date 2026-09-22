@@ -11,16 +11,17 @@ from underrevision.board.errors import (
     BoardNotFoundError,
     InvalidBoardNameError,
 )
+from underrevision.board.persistence.sqlite.schema import initialize_board_schema
+from underrevision.board.persistence.sqlite.unit_of_work import SQLiteUnitOfWork
 from underrevision.board.service import BoardService
-from underrevision.persistence.db import SQLiteDB
-from underrevision.persistence.repository import SQLiteUnitOfWork
+from underrevision.database.sqlite import SQLiteDB
 
 
 def _service(tmp_path: Path) -> tuple[BoardService, SQLiteDB]:
     """构造使用确定性 ID 和时钟的 Board service。"""
 
     database = SQLiteDB(tmp_path / "service.db")
-    database.initialize_schema()
+    initialize_board_schema(database)
     ids: Iterator[str] = iter(
         [
             "board-1",
@@ -139,4 +140,3 @@ def test_delete_non_empty_board_is_rejected(tmp_path: Path) -> None:
         service.delete_board(created.board.board_id)
 
     assert service.get_board(created.board.board_id) == created
-

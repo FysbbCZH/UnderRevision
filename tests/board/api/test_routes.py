@@ -3,6 +3,8 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from underrevision.observability.context import current_trace_id
+
 
 def test_board_crud_flow(client: TestClient) -> None:
     """五个 Board 端点应形成完整 CRUD 闭环。"""
@@ -52,6 +54,7 @@ def test_duplicate_board_names_are_allowed(client: TestClient) -> None:
 
 def test_validation_and_not_found_errors_use_stable_envelope(
     client: TestClient,
+    event_logger,
 ) -> None:
     """422 和 404 必须返回统一错误信封。"""
 
@@ -73,9 +76,19 @@ def test_validation_and_not_found_errors_use_stable_envelope(
     }
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "BOARD_NOT_FOUND"
+    error_codes = {
+        event["error_code"]
+        for event in event_logger.events
+        if event["event_code"] == "http.request.failed"
+    }
+    assert {"INVALID_BOARD_NAME", "INVALID_REQUEST", "BOARD_NOT_FOUND"} <= error_codes
 
 
-def test_non_empty_board_returns_conflict(app: FastAPI, client: TestClient) -> None:
+def test_non_empty_board_returns_conflict(
+    app: FastAPI,
+    client: TestClient,
+    event_logger,
+) -> None:
     """存在额外目录的 Board 删除时应返回 409 并保留数据。"""
 
     created = client.post("/api/v1/boards", json={"board_name": "Protected"}).json()
@@ -107,9 +120,13 @@ def test_non_empty_board_returns_conflict(app: FastAPI, client: TestClient) -> N
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "BOARD_NOT_EMPTY"
     assert client.get(f"/api/v1/boards/{created['board_id']}").status_code == 200
+    assert any(
+        event.get("error_code") == "BOARD_NOT_EMPTY"
+        for event in event_logger.events
+    )
 
 
-def test_unknown_error_does_not_leak_details(app: FastAPI) -> None:
+def test_unknown_error_does_not_leak_details(app: FastAPI, event_logger) -> None:
     """未知异常只返回稳定 500，不暴露内部文本。"""
 
     class BrokenService:
@@ -130,6 +147,10 @@ def test_unknown_error_does_not_leak_details(app: FastAPI) -> None:
         "error": {"code": "INTERNAL_ERROR", "message": "服务暂时不可用"}
     }
     assert "secret" not in response.text
+    assert any(
+        event.get("error_code") == "INTERNAL_ERROR"
+        for event in event_logger.events
+    )
 
 
 def test_data_persists_across_app_recreation(app: FastAPI) -> None:
@@ -151,3 +172,81 @@ def test_data_persists_across_app_recreation(app: FastAPI) -> None:
     assert response.status_code == 200
     assert response.json() == created
 
+
+def test_create_request_records_one_trace_across_all_layers(
+    client: TestClient,
+    event_logger,
+) -> None:
+    """一次创建请求的 HTTP、service 与 persistence 事件应共享 trace。"""
+
+    response = client.post("/api/v1/boards", json={"board_name": "Logged"})
+
+    assert response.status_code == 201
+    events = event_logger.events
+    assert [event["event_code"] for event in events] == [
+        "http.request.received",
+        "board.create.started",
+        "board.persistence.add.succeeded",
+        "board.create.succeeded",
+        "http.response.completed",
+    ]
+    trace_ids = {event["trace_id"] for event in events}
+    assert len(trace_ids) == 1
+    assert next(iter(trace_ids))
+    assert all(event["user_id"] == "dev123456" for event in events)
+    assert current_trace_id() is None
+
+
+def test_adjacent_requests_use_different_traces(
+    client: TestClient,
+    event_logger,
+) -> None:
+    """相邻请求不得沿用上一次请求的 trace。"""
+
+    assert client.get("/api/v1/boards").status_code == 200
+    assert client.get("/api/v1/boards").status_code == 200
+
+    received = [
+        event
+        for event in event_logger.events
+        if event["event_code"] == "http.request.received"
+    ]
+    assert len(received) == 2
+    assert received[0]["trace_id"] != received[1]["trace_id"]
+
+
+def test_validation_failure_records_stable_error_code(
+    client: TestClient,
+    event_logger,
+) -> None:
+    """请求结构错误应记录稳定错误码且不改变原有响应。"""
+
+    response = client.post(
+        "/api/v1/boards",
+        json={"board_name": "Valid", "unexpected": True},
+    )
+
+    assert response.status_code == 422
+    failed = [
+        event
+        for event in event_logger.events
+        if event["event_code"] == "http.request.failed"
+    ]
+    assert failed[-1]["error_code"] == "INVALID_REQUEST"
+
+
+def test_empty_list_success_event_uses_empty_array(
+    client: TestClient,
+    event_logger,
+) -> None:
+    """空查询结果应保持数组类型，而不是日志显示文本。"""
+
+    response = client.get("/api/v1/boards")
+
+    assert response.json() == {"items": [], "total": 0}
+    succeeded = [
+        event
+        for event in event_logger.events
+        if event["event_code"] == "board.list.succeeded"
+    ]
+    assert succeeded[-1]["domain_model"] == []

@@ -1,61 +1,25 @@
-"""Board Repository 及 SQLite Unit of Work。"""
+"""Board Repository 的 SQLite 实现。"""
 
-from __future__ import annotations
-
-import sqlite3
-from abc import ABC, abstractmethod
-from types import TracebackType
-
-from underrevision.board.models import Board, BoardRecord, Directory
-from underrevision.persistence.db import SQLiteDB
-
-
-class BoardRepository(ABC):
-    """Board 聚合持久化操作的抽象接口。"""
-
-    @abstractmethod
-    def add(
-        self,
-        board: Board,
-        root_directory: Directory,
-        created_at: str,
-    ) -> None:
-        """新增 Board 与其根目录。"""
-
-    @abstractmethod
-    def get(self, board_id: str, creator_id: str) -> BoardRecord | None:
-        """读取属于指定用户的 Board。"""
-
-    @abstractmethod
-    def list_all(self, creator_id: str) -> list[BoardRecord]:
-        """按稳定顺序读取指定用户的全部 Board。"""
-
-    @abstractmethod
-    def update_name(
-        self,
-        board_id: str,
-        creator_id: str,
-        board_name: str,
-        updated_at: str,
-    ) -> BoardRecord | None:
-        """修改名称并返回最新记录。"""
-
-    @abstractmethod
-    def has_non_root_directories(self, board_id: str) -> bool:
-        """判断 Board 是否存在根目录之外的目录。"""
-
-    @abstractmethod
-    def delete(self, board_id: str, creator_id: str) -> bool:
-        """删除 Board 及唯一根目录。"""
+from underrevision.board.ports.repository import BoardRepository
+from underrevision.models.board.board import Board, BoardRecord, Directory
+from underrevision.observability.ports import EventLogger, safe_record_event
+from underrevision.persistence.db import DBConnection, DBRow
 
 
 class SQLiteBoardRepository(BoardRepository):
-    """基于当前事务连接的 SQLite Board Repository。"""
+    """使用当前事务连接持久化 Board 聚合。"""
 
-    def __init__(self, connection: sqlite3.Connection) -> None:
-        """绑定由 Unit of Work 管理的连接。"""
+    def __init__(
+        self,
+        connection: DBConnection,
+        event_logger: EventLogger | None = None,
+        user_id: str = "system",
+    ) -> None:
+        """绑定事务连接和由应用装配的事件端口。"""
 
         self._connection = connection
+        self._event_logger = event_logger
+        self._user_id = user_id
 
     def add(
         self,
@@ -99,6 +63,13 @@ class SQLiteBoardRepository(BoardRepository):
                 created_at,
             ),
         )
+        self._record(
+            "board.persistence.add.succeeded",
+            BoardRecord(
+                board=board,
+                root_directory_id=root_directory.directory_id,
+            ),
+        )
 
     def get(self, board_id: str, creator_id: str) -> BoardRecord | None:
         """按 ID 和创建人读取 Board 与根目录。"""
@@ -115,7 +86,12 @@ class SQLiteBoardRepository(BoardRepository):
             """,
             (board_id, creator_id),
         ).fetchone()
-        return _row_to_record(row)
+        record = _row_to_record(row)
+        self._record(
+            "board.persistence.get.succeeded",
+            record if record is not None else {"board_id": board_id, "result": None},
+        )
+        return record
 
     def list_all(self, creator_id: str) -> list[BoardRecord]:
         """按创建时间倒序、ID 升序返回全部 Board。"""
@@ -133,7 +109,11 @@ class SQLiteBoardRepository(BoardRepository):
             """,
             (creator_id,),
         ).fetchall()
-        return [_row_to_record(row) for row in rows if row is not None]
+        records = [
+            record for row in rows if (record := _row_to_record(row)) is not None
+        ]
+        self._record("board.persistence.list.succeeded", records)
+        return records
 
     def update_name(
         self,
@@ -153,8 +133,14 @@ class SQLiteBoardRepository(BoardRepository):
             (board_name, updated_at, board_id, creator_id),
         )
         if cursor.rowcount == 0:
+            self._record(
+                "board.persistence.rename.succeeded",
+                {"board_id": board_id, "result": None},
+            )
             return None
-        return self.get(board_id, creator_id)
+        record = self.get(board_id, creator_id)
+        self._record("board.persistence.rename.succeeded", record)
+        return record
 
     def has_non_root_directories(self, board_id: str) -> bool:
         """检查当前 schema 中能够识别的非根目录内容。"""
@@ -169,7 +155,12 @@ class SQLiteBoardRepository(BoardRepository):
             """,
             (board_id,),
         ).fetchone()
-        return bool(row["has_content"])
+        has_content = row is not None and bool(row["has_content"])
+        self._record(
+            "board.persistence.content_check.succeeded",
+            {"board_id": board_id, "has_content": has_content},
+        )
+        return has_content
 
     def delete(self, board_id: str, creator_id: str) -> bool:
         """删除根目录后删除当前用户的 Board。"""
@@ -179,6 +170,10 @@ class SQLiteBoardRepository(BoardRepository):
             (board_id, creator_id),
         ).fetchone()
         if exists is None:
+            self._record(
+                "board.persistence.delete.succeeded",
+                {"board_id": board_id, "deleted": False},
+            )
             return False
 
         self._connection.execute(
@@ -189,62 +184,25 @@ class SQLiteBoardRepository(BoardRepository):
             "DELETE FROM boards WHERE board_id = ? AND creator_id = ?",
             (board_id, creator_id),
         )
-        return cursor.rowcount == 1
+        deleted = cursor.rowcount == 1
+        self._record(
+            "board.persistence.delete.succeeded",
+            {"board_id": board_id, "deleted": deleted},
+        )
+        return deleted
+
+    def _record(self, event_code: str, domain_model: object) -> None:
+        """记录完成的 SQLite 动作，不暴露 SQL 或连接细节。"""
+
+        safe_record_event(
+            self._event_logger,
+            event_code,
+            self._user_id,
+            domain_model,
+        )
 
 
-class SQLiteUnitOfWork:
-    """让业务 service 显式控制 SQLite 事务生命周期。"""
-
-    def __init__(self, database: SQLiteDB) -> None:
-        """保存数据库工厂，连接延迟到进入上下文时创建。"""
-
-        self._database = database
-        self._connection: sqlite3.Connection | None = None
-        self.boards: BoardRepository
-        self._committed = False
-
-    def __enter__(self) -> SQLiteUnitOfWork:
-        """开启写事务并构造当前事务的 Repository。"""
-
-        self._connection = self._database.connect()
-        self._connection.execute("BEGIN")
-        self.boards = SQLiteBoardRepository(self._connection)
-        self._committed = False
-        return self
-
-    def commit(self) -> None:
-        """提交当前事务。"""
-
-        connection = self._require_connection()
-        connection.commit()
-        self._committed = True
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """异常或未显式提交时回滚，最后关闭连接。"""
-
-        del exc_value, traceback
-        connection = self._require_connection()
-        try:
-            if exc_type is not None or not self._committed:
-                connection.rollback()
-        finally:
-            connection.close()
-            self._connection = None
-
-    def _require_connection(self) -> sqlite3.Connection:
-        """取得活动连接，防止上下文外误用。"""
-
-        if self._connection is None:
-            raise RuntimeError("Unit of Work 尚未进入事务上下文")
-        return self._connection
-
-
-def _row_to_record(row: sqlite3.Row | None) -> BoardRecord | None:
+def _row_to_record(row: DBRow | None) -> BoardRecord | None:
     """将查询行映射为领域查询结果。"""
 
     if row is None:

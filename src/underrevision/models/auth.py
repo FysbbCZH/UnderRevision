@@ -1,4 +1,4 @@
-"""MVP 阶段的固定用户身份。"""
+"""认证边界使用的领域身份模型。"""
 
 from dataclasses import dataclass
 
@@ -9,7 +9,3 @@ class UserIdentity:
 
     user_name: str
     user_id: str
-
-
-DEV_USER = UserIdentity(user_name="dev_user", user_id="dev123456")
-

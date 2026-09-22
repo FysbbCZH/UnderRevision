@@ -4,37 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Protocol, Self
 from uuid import uuid4
 
-from underrevision.auth import DEV_USER, UserIdentity
+from underrevision.auth.mock import DEV_USER
 from underrevision.board.errors import (
+    BoardError,
     BoardNotEmptyError,
     BoardNotFoundError,
     InvalidBoardNameError,
 )
-from underrevision.board.models import Board, BoardRecord, Directory
-from underrevision.persistence.repository import BoardRepository
+from underrevision.board.ports.unit_of_work import BoardUnitOfWork
+from underrevision.models.auth import UserIdentity
+from underrevision.models.board.board import Board, BoardRecord, Directory
+from underrevision.observability.context import trace_scope
+from underrevision.observability.ports import EventLogger, safe_record_event
 
 
 MIN_BOARD_NAME_LENGTH = 1
 MAX_BOARD_NAME_LENGTH = 200
 ROOT_DIRECTORY_NAME = "/"
-
-
-class BoardUnitOfWork(Protocol):
-    """Board service 所需的最小事务协议。"""
-
-    boards: BoardRepository
-
-    def __enter__(self) -> Self:
-        """进入事务上下文。"""
-
-    def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
-        """离开事务上下文并按状态提交或回滚。"""
-
-    def commit(self) -> None:
-        """提交事务。"""
 
 
 class BoardService:
@@ -46,84 +34,175 @@ class BoardService:
         current_user: UserIdentity = DEV_USER,
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
+        event_logger: EventLogger | None = None,
     ) -> None:
-        """注入事务、用户、ID 与时钟依赖，便于隔离测试。"""
+        """注入事务、身份、可测试基础能力和事件记录端口。"""
 
         self._unit_of_work_factory = unit_of_work_factory
         self._current_user = current_user
         self._id_factory = id_factory or (lambda: str(uuid4()))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._event_logger = event_logger
 
     def create_board(self, board_name: str) -> BoardRecord:
         """创建 Board 及唯一根目录，并在成功后返回聚合信息。"""
 
-        normalized_name = _normalize_board_name(board_name)
-        board = Board(
-            board_id=self._id_factory(),
-            board_name=normalized_name,
-            creator_id=self._current_user.user_id,
-        )
-        root_directory = Directory(
-            directory_id=self._id_factory(),
-            directory_name=ROOT_DIRECTORY_NAME,
-            parent_directory_id=None,
-            board_id=board.board_id,
-            creator_id=board.creator_id,
-        )
-        timestamp = _format_timestamp(self._clock())
+        source_model = {"board_name": board_name}
+        with trace_scope():
+            self._record("board.create.started", source_model)
+            try:
+                normalized_name = _normalize_board_name(board_name)
+                board = Board(
+                    board_id=self._id_factory(),
+                    board_name=normalized_name,
+                    creator_id=self._current_user.user_id,
+                )
+                root_directory = Directory(
+                    directory_id=self._id_factory(),
+                    directory_name=ROOT_DIRECTORY_NAME,
+                    parent_directory_id=None,
+                    board_id=board.board_id,
+                    creator_id=board.creator_id,
+                )
+                timestamp = _format_timestamp(self._clock())
 
-        with self._unit_of_work_factory() as unit_of_work:
-            unit_of_work.boards.add(board, root_directory, timestamp)
-            unit_of_work.commit()
+                with self._unit_of_work_factory() as unit_of_work:
+                    unit_of_work.boards.add(board, root_directory, timestamp)
+                    unit_of_work.commit()
 
-        return BoardRecord(board=board, root_directory_id=root_directory.directory_id)
+                record = BoardRecord(
+                    board=board,
+                    root_directory_id=root_directory.directory_id,
+                )
+            except Exception as error:
+                self._record_failure("board.create.failed", source_model, error)
+                raise
+
+            self._record("board.create.succeeded", record)
+            return record
 
     def list_boards(self) -> list[BoardRecord]:
         """查询当前 MVP 用户创建的全部 Board。"""
 
-        with self._unit_of_work_factory() as unit_of_work:
-            return unit_of_work.boards.list_all(self._current_user.user_id)
+        with trace_scope():
+            self._record("board.list.started", [])
+            try:
+                with self._unit_of_work_factory() as unit_of_work:
+                    records = unit_of_work.boards.list_all(
+                        self._current_user.user_id
+                    )
+            except Exception as error:
+                self._record_failure("board.list.failed", [], error)
+                raise
+
+            self._record("board.list.succeeded", records)
+            return records
 
     def get_board(self, board_id: str) -> BoardRecord:
         """查询当前用户的单个 Board，不可见记录按不存在处理。"""
 
-        with self._unit_of_work_factory() as unit_of_work:
-            record = unit_of_work.boards.get(board_id, self._current_user.user_id)
-        if record is None:
-            raise BoardNotFoundError("Board 不存在")
-        return record
+        source_model = {"board_id": board_id}
+        with trace_scope():
+            self._record("board.get.started", source_model)
+            try:
+                with self._unit_of_work_factory() as unit_of_work:
+                    record = unit_of_work.boards.get(
+                        board_id,
+                        self._current_user.user_id,
+                    )
+                if record is None:
+                    raise BoardNotFoundError("Board 不存在")
+            except Exception as error:
+                self._record_failure("board.get.failed", source_model, error)
+                raise
+
+            self._record("board.get.succeeded", record)
+            return record
 
     def rename_board(self, board_id: str, board_name: str) -> BoardRecord:
         """只修改 Board 名称并返回更新后的聚合。"""
 
-        normalized_name = _normalize_board_name(board_name)
-        timestamp = _format_timestamp(self._clock())
-        with self._unit_of_work_factory() as unit_of_work:
-            record = unit_of_work.boards.update_name(
-                board_id,
-                self._current_user.user_id,
-                normalized_name,
-                timestamp,
-            )
-            if record is None:
-                raise BoardNotFoundError("Board 不存在")
-            unit_of_work.commit()
-        return record
+        source_model = {"board_id": board_id, "board_name": board_name}
+        with trace_scope():
+            self._record("board.rename.started", source_model)
+            try:
+                normalized_name = _normalize_board_name(board_name)
+                timestamp = _format_timestamp(self._clock())
+                with self._unit_of_work_factory() as unit_of_work:
+                    record = unit_of_work.boards.update_name(
+                        board_id,
+                        self._current_user.user_id,
+                        normalized_name,
+                        timestamp,
+                    )
+                    if record is None:
+                        raise BoardNotFoundError("Board 不存在")
+                    unit_of_work.commit()
+            except Exception as error:
+                self._record_failure("board.rename.failed", source_model, error)
+                raise
+
+            self._record("board.rename.succeeded", record)
+            return record
 
     def delete_board(self, board_id: str) -> None:
         """删除空 Board；存在额外目录时拒绝并整体回滚。"""
 
-        with self._unit_of_work_factory() as unit_of_work:
-            record = unit_of_work.boards.get(board_id, self._current_user.user_id)
-            if record is None:
-                raise BoardNotFoundError("Board 不存在")
+        source_model = {"board_id": board_id}
+        with trace_scope():
+            self._record("board.delete.started", source_model)
+            try:
+                with self._unit_of_work_factory() as unit_of_work:
+                    record = unit_of_work.boards.get(
+                        board_id,
+                        self._current_user.user_id,
+                    )
+                    if record is None:
+                        raise BoardNotFoundError("Board 不存在")
 
-            # 当前仅能识别目录内容；后续新增 Item 等实体时必须扩展此检查。
-            if unit_of_work.boards.has_non_root_directories(board_id):
-                raise BoardNotEmptyError("Board 不是空的，不能删除")
-            if not unit_of_work.boards.delete(board_id, self._current_user.user_id):
-                raise BoardNotFoundError("Board 不存在")
-            unit_of_work.commit()
+                    # 当前仅能识别目录内容；后续新增 Item 等实体时必须扩展此检查。
+                    if unit_of_work.boards.has_non_root_directories(board_id):
+                        raise BoardNotEmptyError("Board 不是空的，不能删除")
+                    if not unit_of_work.boards.delete(
+                        board_id,
+                        self._current_user.user_id,
+                    ):
+                        raise BoardNotFoundError("Board 不存在")
+                    unit_of_work.commit()
+            except Exception as error:
+                self._record_failure("board.delete.failed", source_model, error)
+                raise
+
+            self._record("board.delete.succeeded", record)
+
+    def _record(
+        self,
+        event_code: str,
+        domain_model: object,
+        error_code: str | None = None,
+    ) -> None:
+        """通过 fail-open 端口记录当前用户的业务事件。"""
+
+        safe_record_event(
+            self._event_logger,
+            event_code,
+            self._current_user.user_id,
+            domain_model,
+            error_code,
+        )
+
+    def _record_failure(
+        self,
+        event_code: str,
+        domain_model: object,
+        error: Exception,
+    ) -> None:
+        """把领域异常或未知异常转换为稳定日志错误码。"""
+
+        error_code = (
+            error.error_code if isinstance(error, BoardError) else "INTERNAL_ERROR"
+        )
+        self._record(event_code, domain_model, error_code)
 
 
 def _normalize_board_name(board_name: str) -> str:
@@ -146,4 +225,3 @@ def _format_timestamp(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat()
-

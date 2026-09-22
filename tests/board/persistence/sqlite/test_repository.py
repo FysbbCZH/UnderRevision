@@ -5,16 +5,17 @@ from pathlib import Path
 
 import pytest
 
-from underrevision.board.models import Board, Directory
-from underrevision.persistence.db import SQLiteDB
-from underrevision.persistence.repository import SQLiteUnitOfWork
+from underrevision.board.persistence.sqlite.schema import initialize_board_schema
+from underrevision.board.persistence.sqlite.unit_of_work import SQLiteUnitOfWork
+from underrevision.database.sqlite import SQLiteDB
+from underrevision.models.board.board import Board, Directory
 
 
 def _database(tmp_path: Path) -> SQLiteDB:
     """创建已初始化的临时 SQLite 数据库。"""
 
     database = SQLiteDB(tmp_path / "test.db")
-    database.initialize_schema()
+    initialize_board_schema(database)
     return database
 
 

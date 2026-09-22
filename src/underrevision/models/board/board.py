@@ -31,4 +31,3 @@ class BoardRecord:
 
     board: Board
     root_directory_id: str
-
