@@ -14,6 +14,7 @@ import yaml
 DEFAULT_RUNNING_MODE = "local"
 DEFAULT_CONFIG_FILE = "config.yaml"
 DEFAULT_DATA_DIRECTORY = ".data"
+DEFAULT_MAX_DIRECTORY_DEPTH = 20
 
 
 class ConfigError(ValueError):
@@ -28,6 +29,7 @@ class AppConfig:
     data_root: Path
     database_provider: str
     database_path: Path
+    max_directory_depth: int = DEFAULT_MAX_DIRECTORY_DEPTH
 
     def prepare_directories(self) -> None:
         """创建数据根目录与数据库父目录。"""
@@ -53,6 +55,7 @@ def load_config(
     yaml_path = (config_path or resolved_project_root / DEFAULT_CONFIG_FILE).resolve()
     raw_config = _load_yaml(yaml_path)
     sqlite_relative_path = _read_sqlite_path(raw_config)
+    max_directory_depth = _read_max_directory_depth(raw_config)
     database_path = _resolve_child_path(
         data_root,
         sqlite_relative_path,
@@ -65,6 +68,7 @@ def load_config(
         data_root=data_root,
         database_provider="sqlite",
         database_path=database_path,
+        max_directory_depth=max_directory_depth,
     )
 
 
@@ -118,6 +122,22 @@ def _read_sqlite_path(config: Mapping[str, Any]) -> str:
     return sqlite_path.strip()
 
 
+def _read_max_directory_depth(config: Mapping[str, Any]) -> int:
+    """读取目录最大深度；配置缺省时使用规范规定的 20 层。"""
+
+    board_config = config.get("board_config")
+    if board_config is None:
+        return DEFAULT_MAX_DIRECTORY_DEPTH
+    if not isinstance(board_config, Mapping):
+        raise ConfigError("board_config 必须是映射")
+
+    value = board_config.get("max_directory_depth", DEFAULT_MAX_DIRECTORY_DEPTH)
+    # bool 是 int 的子类，必须显式排除，避免 true 被解释为 1。
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError("board_config.max_directory_depth 必须是大于等于 1 的整数")
+    return value
+
+
 def _resolve_child_path(root: Path, value: str, field_name: str) -> Path:
     """解析必须位于指定根目录内的相对路径。"""
 
@@ -129,4 +149,3 @@ def _resolve_child_path(root: Path, value: str, field_name: str) -> Path:
     if candidate == root or not candidate.is_relative_to(root):
         raise ConfigError(f"{field_name} 不得逃逸 DATA_ROOT")
     return candidate
-

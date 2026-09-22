@@ -15,14 +15,15 @@ from underrevision.board.errors import (
 )
 from underrevision.board.ports.unit_of_work import BoardUnitOfWork
 from underrevision.models.auth import UserIdentity
-from underrevision.models.board.board import Board, BoardRecord, Directory
+from underrevision.models.board.board import Board, BoardRecord
+from underrevision.models.board.directory import Directory
 from underrevision.observability.context import trace_scope
 from underrevision.observability.ports import EventLogger, safe_record_event
 
 
 MIN_BOARD_NAME_LENGTH = 1
 MAX_BOARD_NAME_LENGTH = 200
-ROOT_DIRECTORY_NAME = "/"
+ROOT_DIRECTORY_NAME = "~/"
 
 
 class BoardService:
@@ -58,9 +59,9 @@ class BoardService:
                     creator_id=self._current_user.user_id,
                 )
                 root_directory = Directory(
-                    directory_id=self._id_factory(),
-                    directory_name=ROOT_DIRECTORY_NAME,
-                    parent_directory_id=None,
+                    dir_id=self._id_factory(),
+                    dir_name=ROOT_DIRECTORY_NAME,
+                    parent_id=None,
                     board_id=board.board_id,
                     creator_id=board.creator_id,
                 )
@@ -72,7 +73,7 @@ class BoardService:
 
                 record = BoardRecord(
                     board=board,
-                    root_directory_id=root_directory.directory_id,
+                    root_directory_id=root_directory.dir_id,
                 )
             except Exception as error:
                 self._record_failure("board.create.failed", source_model, error)

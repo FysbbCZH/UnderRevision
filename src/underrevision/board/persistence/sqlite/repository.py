@@ -1,7 +1,8 @@
 """Board Repository 的 SQLite 实现。"""
 
 from underrevision.board.ports.repository import BoardRepository
-from underrevision.models.board.board import Board, BoardRecord, Directory
+from underrevision.models.board.board import Board, BoardRecord
+from underrevision.models.board.directory import Directory
 from underrevision.observability.ports import EventLogger, safe_record_event
 from underrevision.persistence.db import DBConnection, DBRow
 
@@ -55,10 +56,10 @@ class SQLiteBoardRepository(BoardRepository):
             ) VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
-                root_directory.directory_id,
+                root_directory.dir_id,
                 root_directory.board_id,
-                root_directory.parent_directory_id,
-                root_directory.directory_name,
+                root_directory.parent_id,
+                root_directory.dir_name,
                 root_directory.creator_id,
                 created_at,
             ),
@@ -67,7 +68,7 @@ class SQLiteBoardRepository(BoardRepository):
             "board.persistence.add.succeeded",
             BoardRecord(
                 board=board,
-                root_directory_id=root_directory.directory_id,
+                root_directory_id=root_directory.dir_id,
             ),
         )
 

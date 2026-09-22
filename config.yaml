@@ -2,3 +2,5 @@ db_config:
   provider: sqlite
   sqlite:
     path: underrevision.db
+board_config:
+  max_directory_depth: 20

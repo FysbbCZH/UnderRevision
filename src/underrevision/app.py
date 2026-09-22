@@ -11,6 +11,9 @@ from underrevision.api.trace import register_trace_middleware
 from underrevision.auth.mock import DEV_USER
 from underrevision.board.api.errors import register_board_error_handlers
 from underrevision.board.api.routes import router as board_router
+from underrevision.board.directory.api.errors import register_directory_error_handlers
+from underrevision.board.directory.api.routes import router as directory_router
+from underrevision.board.directory.service import DirectoryService
 from underrevision.board.persistence.sqlite.schema import initialize_board_schema
 from underrevision.board.persistence.sqlite.unit_of_work import SQLiteUnitOfWork
 from underrevision.board.service import BoardService
@@ -34,12 +37,23 @@ def create_app(
     database = SQLiteDB(resolved_config.database_path)
     initialize_board_schema(database)
     resolved_event_logger = event_logger or JsonEventLogger.to_stdout()
-    service = BoardService(
-        lambda: SQLiteUnitOfWork(
+    def unit_of_work_factory() -> SQLiteUnitOfWork:
+        """为每次业务操作创建独立的 SQLite 事务边界。"""
+
+        return SQLiteUnitOfWork(
             database,
             resolved_event_logger,
             DEV_USER.user_id,
-        ),
+        )
+
+    board_service = BoardService(
+        unit_of_work_factory,
+        current_user=DEV_USER,
+        event_logger=resolved_event_logger,
+    )
+    directory_service = DirectoryService(
+        unit_of_work_factory,
+        max_directory_depth=resolved_config.max_directory_depth,
         current_user=DEV_USER,
         event_logger=resolved_event_logger,
     )
@@ -47,13 +61,16 @@ def create_app(
     app = FastAPI(title="UnderRevision API", version="0.1.0")
     app.state.config = resolved_config
     app.state.database = database
-    app.state.board_service = service
+    app.state.board_service = board_service
+    app.state.directory_service = directory_service
     app.state.current_user = DEV_USER
     app.state.event_logger = resolved_event_logger
     register_trace_middleware(app)
     register_common_error_handlers(app)
     register_board_error_handlers(app)
+    register_directory_error_handlers(app)
     app.include_router(board_router)
+    app.include_router(directory_router)
 
     LOGGER.info(
         "应用配置完成：mode=%s, db_provider=%s",

@@ -8,7 +8,8 @@ import pytest
 from underrevision.board.persistence.sqlite.schema import initialize_board_schema
 from underrevision.board.persistence.sqlite.unit_of_work import SQLiteUnitOfWork
 from underrevision.database.sqlite import SQLiteDB
-from underrevision.models.board.board import Board, Directory
+from underrevision.models.board.board import Board
+from underrevision.models.board.directory import Directory
 
 
 def _database(tmp_path: Path) -> SQLiteDB:
@@ -28,9 +29,9 @@ def _aggregate(suffix: str, name: str = "Board") -> tuple[Board, Directory]:
         creator_id="dev123456",
     )
     directory = Directory(
-        directory_id=f"root-{suffix}",
-        directory_name="/",
-        parent_directory_id=None,
+        dir_id=f"root-{suffix}",
+        dir_name="~/",
+        parent_id=None,
         board_id=board.board_id,
         creator_id=board.creator_id,
     )
@@ -52,7 +53,7 @@ def test_add_and_get_board_with_root(tmp_path: Path) -> None:
 
     assert record is not None
     assert record.board == board
-    assert record.root_directory_id == root.directory_id
+    assert record.root_directory_id == root.dir_id
 
 
 def test_uncommitted_transaction_rolls_back(tmp_path: Path) -> None:
@@ -75,7 +76,7 @@ def test_list_is_stable_and_filtered_by_creator(tmp_path: Path) -> None:
     older, older_root = _aggregate("older", "Older")
     newer, newer_root = _aggregate("newer", "Newer")
     foreign = Board("foreign", "Foreign", "another-user")
-    foreign_root = Directory("foreign-root", "/", None, "foreign", "another-user")
+    foreign_root = Directory("foreign-root", "~/", None, "foreign", "another-user")
 
     with SQLiteUnitOfWork(database) as unit_of_work:
         unit_of_work.boards.add(older, older_root, "2026-09-21T00:00:00+00:00")
@@ -144,6 +145,74 @@ def test_unique_root_directory_constraint(tmp_path: Path) -> None:
                 (
                     "another-root",
                     board.board_id,
+                    board.creator_id,
+                    "2026-09-22T00:00:00+00:00",
+                ),
+            )
+    finally:
+        connection.rollback()
+        connection.close()
+
+
+def test_schema_migrates_root_name_and_rejects_duplicate_siblings(
+    tmp_path: Path,
+) -> None:
+    """初始化应修正旧根名称并建立同级名称唯一约束。"""
+
+    database = _database(tmp_path)
+    board, root = _aggregate("migration")
+    with SQLiteUnitOfWork(database) as unit_of_work:
+        unit_of_work.boards.add(board, root, "2026-09-22T00:00:00+00:00")
+        unit_of_work.commit()
+
+    connection = database.connect()
+    try:
+        connection.execute(
+            "UPDATE directories SET directory_name = '/' WHERE directory_id = ?",
+            (root.dir_id,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    initialize_board_schema(database)
+    connection = database.connect()
+    try:
+        migrated = connection.execute(
+            "SELECT directory_name FROM directories WHERE directory_id = ?",
+            (root.dir_id,),
+        ).fetchone()
+        assert migrated["directory_name"] == "~/"
+
+        connection.execute(
+            """
+            INSERT INTO directories (
+                directory_id, board_id, parent_directory_id,
+                directory_name, creator_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "child-1",
+                board.board_id,
+                root.dir_id,
+                "same",
+                board.creator_id,
+                "2026-09-22T00:00:00+00:00",
+            ),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO directories (
+                    directory_id, board_id, parent_directory_id,
+                    directory_name, creator_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "child-2",
+                    board.board_id,
+                    root.dir_id,
+                    "same",
                     board.creator_id,
                     "2026-09-22T00:00:00+00:00",
                 ),

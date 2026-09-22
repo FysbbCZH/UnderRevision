@@ -28,8 +28,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_directories_board_root
 ON directories(board_id)
 WHERE parent_directory_id IS NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS ux_directories_sibling_name
+ON directories(board_id, parent_directory_id, directory_name)
+WHERE parent_directory_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS ix_boards_creator_created
 ON boards(creator_id, created_at DESC, board_id ASC);
+
+UPDATE directories
+SET directory_name = '~/'
+WHERE parent_directory_id IS NULL AND directory_name <> '~/';
 """
 
 

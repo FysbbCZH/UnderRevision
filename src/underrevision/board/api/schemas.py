@@ -16,12 +16,11 @@ class BoardNameRequest(BaseModel):
 
 
 class BoardResponse(BaseModel):
-    """对外返回的 Board 与根目录信息。"""
+    """对外返回的 Board 信息；根目录对用户保持透明。"""
 
     board_id: str
     board_name: str
     creator_id: str
-    root_directory_id: str
 
     @classmethod
     def from_record(cls, record: BoardRecord) -> BoardResponse:
@@ -31,7 +30,6 @@ class BoardResponse(BaseModel):
             board_id=record.board.board_id,
             board_name=record.board.board_name,
             creator_id=record.board.creator_id,
-            root_directory_id=record.root_directory_id,
         )
 
 

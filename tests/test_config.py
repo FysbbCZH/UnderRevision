@@ -7,19 +7,29 @@ import pytest
 from underrevision.config import ConfigError, load_config
 
 
-def _write_config(path: Path, sqlite_path: str = "app.db", provider: str = "sqlite") -> None:
+def _write_config(
+    path: Path,
+    sqlite_path: str = "app.db",
+    provider: str = "sqlite",
+    max_directory_depth: object | None = None,
+) -> None:
     """写入测试使用的最小 YAML 配置。"""
 
-    path.write_text(
-        "\n".join(
+    lines = [
+        "db_config:",
+        f"  provider: {provider}",
+        "  sqlite:",
+        f"    path: {sqlite_path}",
+    ]
+    if max_directory_depth is not None:
+        lines.extend(
             [
-                "db_config:",
-                f"  provider: {provider}",
-                "  sqlite:",
-                f"    path: {sqlite_path}",
-                "",
+                "board_config:",
+                f"  max_directory_depth: {str(max_directory_depth).lower()}",
             ]
-        ),
+        )
+    path.write_text(
+        "\n".join([*lines, ""]),
         encoding="utf-8",
     )
 
@@ -36,6 +46,29 @@ def test_load_config_uses_local_defaults(tmp_path: Path) -> None:
     assert config.database_provider == "sqlite"
     assert config.data_root == tmp_path / ".data"
     assert config.database_path == tmp_path / ".data" / "app.db"
+    assert config.max_directory_depth == 20
+
+
+def test_load_config_reads_directory_depth(tmp_path: Path) -> None:
+    """显式目录深度应覆盖默认值。"""
+
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path, max_directory_depth=8)
+
+    config = load_config(config_path=config_path, environ={}, project_root=tmp_path)
+
+    assert config.max_directory_depth == 8
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "deep"])
+def test_invalid_directory_depth_fails(tmp_path: Path, value: object) -> None:
+    """目录深度必须是大于等于 1 的非布尔整数。"""
+
+    config_path = tmp_path / "config.yaml"
+    _write_config(config_path, max_directory_depth=value)
+
+    with pytest.raises(ConfigError, match="max_directory_depth"):
+        load_config(config_path=config_path, environ={}, project_root=tmp_path)
 
 
 def test_local_mode_falls_back_to_sqlite(tmp_path: Path) -> None:
@@ -113,4 +146,3 @@ def test_prepare_directories_creates_database_parent(tmp_path: Path) -> None:
     config.prepare_directories()
 
     assert config.database_path.parent.is_dir()
-

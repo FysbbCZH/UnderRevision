@@ -69,12 +69,16 @@ def _boundary_violation(relative: Path, module: str) -> str | None:
     ):
         return "领域模型不得依赖接口、业务实现或基础设施"
 
-    if parts[:2] == ("board", "ports") and _matches(
+    is_board_port = parts[0] == "board" and "ports" in parts[1:-1]
+    if is_board_port and _matches(
         module,
         {
             "fastapi",
             "sqlite3",
             "underrevision.board.api",
+            "underrevision.board.directory.api",
+            "underrevision.board.directory.persistence",
+            "underrevision.board.directory.service",
             "underrevision.board.persistence",
             "underrevision.board.service",
             "underrevision.database",
@@ -82,12 +86,15 @@ def _boundary_violation(relative: Path, module: str) -> str | None:
     ):
         return "Board 端口不得反向依赖 service、API 或具体实现"
 
-    if relative == Path("board/service.py") and _matches(
+    is_board_service = parts[0] == "board" and parts[-1] == "service.py"
+    if is_board_service and _matches(
         module,
         {
             "fastapi",
             "sqlite3",
             "underrevision.board.api",
+            "underrevision.board.directory.api",
+            "underrevision.board.directory.persistence",
             "underrevision.board.persistence",
             "underrevision.database",
         },
@@ -127,8 +134,23 @@ def _boundary_violation(relative: Path, module: str) -> str | None:
     ):
         return "只有 app.py 可以选择具体数据库 provider"
 
-    if _matches(module, {"underrevision.board.persistence.sqlite"}):
-        inside_adapter = parts[:3] == ("board", "persistence", "sqlite")
+    if _matches(
+        module,
+        {
+            "underrevision.board.persistence.sqlite",
+            "underrevision.board.directory.persistence.sqlite",
+        },
+    ):
+        inside_adapter = parts[:3] == (
+            "board",
+            "persistence",
+            "sqlite",
+        ) or parts[:4] == (
+            "board",
+            "directory",
+            "persistence",
+            "sqlite",
+        )
         if relative != Path("app.py") and not inside_adapter:
             return "只有 app.py 或适配器内部可以绑定 Board SQLite 实现"
 

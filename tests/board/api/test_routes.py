@@ -18,7 +18,7 @@ def test_board_crud_flow(client: TestClient) -> None:
     created_body = created.json()
     assert created_body["board_name"] == "Project"
     assert created_body["creator_id"] == "dev123456"
-    assert created_body["root_directory_id"]
+    assert "root_directory_id" not in created_body
     board_id = created_body["board_id"]
 
     listed = client.get("/api/v1/boards")
@@ -94,6 +94,15 @@ def test_non_empty_board_returns_conflict(
     created = client.post("/api/v1/boards", json={"board_name": "Protected"}).json()
     connection = app.state.database.connect()
     try:
+        root = connection.execute(
+            """
+            SELECT directory_id
+            FROM directories
+            WHERE board_id = ? AND parent_directory_id IS NULL
+            """,
+            (created["board_id"],),
+        ).fetchone()
+        assert root is not None
         connection.execute("BEGIN")
         connection.execute(
             """
@@ -105,7 +114,7 @@ def test_non_empty_board_returns_conflict(
             (
                 "child-directory",
                 created["board_id"],
-                created["root_directory_id"],
+                root["directory_id"],
                 "Child",
                 created["creator_id"],
                 "2026-09-22T04:00:00+00:00",

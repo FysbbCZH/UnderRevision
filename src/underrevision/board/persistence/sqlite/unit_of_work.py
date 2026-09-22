@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from types import TracebackType
 
+from underrevision.board.directory.persistence.sqlite.repository import (
+    SQLiteDirectoryRepository,
+)
+from underrevision.board.directory.ports.repository import DirectoryRepository
 from underrevision.board.persistence.sqlite.repository import SQLiteBoardRepository
 from underrevision.board.ports.repository import BoardRepository
 from underrevision.observability.ports import EventLogger
@@ -26,6 +30,7 @@ class SQLiteUnitOfWork:
         self._user_id = user_id
         self._connection: DBConnection | None = None
         self.boards: BoardRepository
+        self.directories: DirectoryRepository
         self._committed = False
 
     def __enter__(self) -> SQLiteUnitOfWork:
@@ -34,6 +39,11 @@ class SQLiteUnitOfWork:
         self._connection = self._database.connect()
         self._connection.execute("BEGIN")
         self.boards = SQLiteBoardRepository(
+            self._connection,
+            self._event_logger,
+            self._user_id,
+        )
+        self.directories = SQLiteDirectoryRepository(
             self._connection,
             self._event_logger,
             self._user_id,

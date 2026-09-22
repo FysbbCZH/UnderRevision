@@ -54,6 +54,17 @@ class BoardCategory(Enum):
     PRODUCT  # 产物
 ```
 
+### Directory
+
+```python
+class Directory:
+    dir_id: str  # 逻辑ID
+    dir_name: str  # 目录名称，同级目录名称不可重复，board根目录名称为 '~/'
+    parent_id: str | None  # 上级目录ID，board根目录为None
+    board_id: str  # 目录所属board的ID
+    creator_id: str  # 创建人ID
+```
+
 ### knowledge 【未实现】
 
 ### prod 【未实现】

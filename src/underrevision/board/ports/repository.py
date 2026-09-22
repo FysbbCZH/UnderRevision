@@ -2,7 +2,8 @@
 
 from abc import ABC, abstractmethod
 
-from underrevision.models.board.board import Board, BoardRecord, Directory
+from underrevision.models.board.board import Board, BoardRecord
+from underrevision.models.board.directory import Directory
 
 
 class BoardRepository(ABC):
