@@ -1,5 +1,3 @@
-from enum import uniquefrom enum import Enum
-
 # 文件管理的领域模型
 
 ## 目标
@@ -11,17 +9,14 @@ from enum import uniquefrom enum import Enum
 
 ### 文件管理上下文 `FileManageContext`
 
-封装管理一个文件所需要的全部数据
+封装管理一个文件所需要的全部数据，此处只管理文件，不应使Board相关字段直接渗透进来。
 
 ```python
 class FileManageContext:
     file_name: str  # 文件的名称
-    file_key: str  # 文件在对象存储的标记
+    object_key: str  # 文件在对象存储的标记
     file_hash: str | None  # 【可选】记录文件整体hash值
-    board_id: str  # 文件所属的board
-    item_id: str  # 文件的item编号
-    item_type: str  # 文件在board的所属板块类型
-    user_id: str  # 触发本次文件管理操作的用户ID
+    creator_id: str  # 触发本次文件管理操作的用户ID
     operation: Operation  # 文件操作，必须是枚举中的一个值
     version: str
 ```
@@ -33,11 +28,12 @@ class FileManageContext:
 ```python
 @unique
 class Operation(Enum):
-    upload = 1
-    download = 2
-    delete = 3
-    revoke = 4  # 使一个文件失效，之后的知识治理不会使用实效的文件
-    recover = 5  # 将实效的文件恢复到可使用状态
+    UPLOAD
+    DOWNLOAD
+    UPDATE
+    DELETE
+    REVOKE  # 使一个文件失效，之后的知识治理不会使用实效的文件
+    RECOVER  # 将实效的文件恢复到可使用状态
 ```
 
 ## 约束

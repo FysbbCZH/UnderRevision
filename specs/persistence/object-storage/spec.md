@@ -7,7 +7,14 @@
 - 可通过配置文件支持多种对象存储方式，因此需具备扩展性和迁移能力，目前支持的存储方式有：
     - 本地目录
 
-## 详细设计
+## 配置项
+
+```yaml
+objectStorage_config:
+  provider: # 对象存储提供者，如local；如果 {RUNNING_MODE} 是local，则直接回退到local
+  local: # 每个提供者有对应的配置信息
+    path: # 本地存储仅需提供路径，注意最终路径是 {DATA_ROOT}/path
+```
 
 ### 对象存储控制基类 `ObjectStorageBase`
 

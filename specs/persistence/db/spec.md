@@ -6,7 +6,16 @@
 - 本系统肯能需兼容多种数据库，因此要留好扩展性。目前支持：
     - sqlite
 
-## 详细设计
+## 配置项
+
+### 配置文件
+
+```yaml
+db_config:
+  provider: # 数据提供者，如sqlite；如果 {RUNNING_MODE} 是local，则直接回退到sqlite
+  sqlite: # 每个提供者有对应的配置信息
+    path: # sqlite仅需提供路径，注意最终路径是 {DATA_ROOT}/path
+```
 
 ### 数据库连接管理基类 `DBBase`
 
