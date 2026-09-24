@@ -8,6 +8,10 @@ from underrevision.board.directory.persistence.sqlite.repository import (
     SQLiteDirectoryRepository,
 )
 from underrevision.board.directory.ports.repository import DirectoryRepository
+from underrevision.board.file.persistence.sqlite.repository import SQLiteSnipRepository
+from underrevision.board.file.ports.repository import SnipRepository
+from underrevision.board.item.persistence.sqlite.repository import SQLiteItemRepository
+from underrevision.board.item.ports.repository import ItemRepository
 from underrevision.board.persistence.sqlite.repository import SQLiteBoardRepository
 from underrevision.board.ports.repository import BoardRepository
 from underrevision.observability.ports import EventLogger
@@ -22,28 +26,44 @@ class SQLiteUnitOfWork:
         database: DBBase,
         event_logger: EventLogger | None = None,
         user_id: str = "system",
+        transaction_mode: str = "DEFERRED",
     ) -> None:
         """保存数据库与日志依赖，连接延迟到进入上下文时创建。"""
 
         self._database = database
         self._event_logger = event_logger
         self._user_id = user_id
+        if transaction_mode not in {"DEFERRED", "IMMEDIATE"}:
+            raise ValueError("SQLite 事务模式必须是 DEFERRED 或 IMMEDIATE")
+        self._transaction_mode = transaction_mode
         self._connection: DBConnection | None = None
         self.boards: BoardRepository
         self.directories: DirectoryRepository
+        self.items: ItemRepository
+        self.snips: SnipRepository
         self._committed = False
 
     def __enter__(self) -> SQLiteUnitOfWork:
         """开启写事务并构造当前事务的 Repository。"""
 
         self._connection = self._database.connect()
-        self._connection.execute("BEGIN")
+        self._connection.execute(f"BEGIN {self._transaction_mode}")
         self.boards = SQLiteBoardRepository(
             self._connection,
             self._event_logger,
             self._user_id,
         )
         self.directories = SQLiteDirectoryRepository(
+            self._connection,
+            self._event_logger,
+            self._user_id,
+        )
+        self.items = SQLiteItemRepository(
+            self._connection,
+            self._event_logger,
+            self._user_id,
+        )
+        self.snips = SQLiteSnipRepository(
             self._connection,
             self._event_logger,
             self._user_id,

@@ -12,6 +12,9 @@ def _write_config(
     sqlite_path: str = "app.db",
     provider: str = "sqlite",
     max_directory_depth: object | None = None,
+    object_storage_path: object | None = None,
+    snip_grace_period: object | None = None,
+    max_text_size: object | None = None,
 ) -> None:
     """写入测试使用的最小 YAML 配置。"""
 
@@ -26,6 +29,30 @@ def _write_config(
             [
                 "board_config:",
                 f"  max_directory_depth: {str(max_directory_depth).lower()}",
+            ]
+        )
+    if object_storage_path is not None:
+        lines.extend(
+            [
+                "objectStorage_config:",
+                "  provider: local",
+                "  local:",
+                f"    path: {object_storage_path}",
+            ]
+        )
+    if snip_grace_period is not None:
+        lines.extend(
+            [
+                "object_config:",
+                "  grace_period:",
+                f"    snip: {str(snip_grace_period).lower()}",
+            ]
+        )
+    if max_text_size is not None:
+        lines.extend(
+            [
+                "file_config:",
+                f"  max_text_size_bytes: {str(max_text_size).lower()}",
             ]
         )
     path.write_text(
@@ -47,6 +74,10 @@ def test_load_config_uses_local_defaults(tmp_path: Path) -> None:
     assert config.data_root == tmp_path / ".data"
     assert config.database_path == tmp_path / ".data" / "app.db"
     assert config.max_directory_depth == 20
+    assert config.object_storage_provider == "local"
+    assert config.object_storage_path == tmp_path / ".data" / "objects"
+    assert config.snip_grace_period_seconds == 30
+    assert config.max_text_file_size_bytes == 20 * 1024 * 1024
 
 
 def test_load_config_reads_directory_depth(tmp_path: Path) -> None:
@@ -146,3 +177,47 @@ def test_prepare_directories_creates_database_parent(tmp_path: Path) -> None:
     config.prepare_directories()
 
     assert config.database_path.parent.is_dir()
+    assert config.resolved_object_storage_path.is_dir()
+
+
+def test_load_config_reads_file_storage_settings(tmp_path: Path) -> None:
+    """对象目录、宽限期和文件上限应从配置读取并限定在 DATA_ROOT。"""
+
+    config_path = tmp_path / "config.yaml"
+    _write_config(
+        config_path,
+        object_storage_path="blob/files",
+        snip_grace_period=45,
+        max_text_size=4096,
+    )
+
+    config = load_config(config_path=config_path, environ={}, project_root=tmp_path)
+
+    assert config.object_storage_path == tmp_path / ".data" / "blob" / "files"
+    assert config.snip_grace_period_seconds == 45
+    assert config.max_text_file_size_bytes == 4096
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("object_storage_path", "../outside"),
+        ("snip_grace_period", 0),
+        ("snip_grace_period", True),
+        ("max_text_size", -1),
+        ("max_text_size", "large"),
+    ],
+)
+def test_invalid_file_storage_settings_fail(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    """文件存储相关配置非法时必须快速失败。"""
+
+    config_path = tmp_path / "config.yaml"
+    arguments = {field: value}
+    _write_config(config_path, **arguments)
+
+    with pytest.raises(ConfigError):
+        load_config(config_path=config_path, environ={}, project_root=tmp_path)

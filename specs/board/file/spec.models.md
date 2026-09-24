@@ -15,7 +15,7 @@
 class FileManageContext:
     file_name: str  # 文件的名称
     object_key: str  # 文件在对象存储的标记
-    file_hash: str | None  # 【可选】记录文件整体hash值
+    finger_print: str  # 记录文件指纹，为sha-256哈希值
     creator_id: str  # 触发本次文件管理操作的用户ID
     operation: Operation  # 文件操作，必须是枚举中的一个值
     version: str
@@ -30,10 +30,7 @@ class FileManageContext:
 class Operation(Enum):
     UPLOAD
     DOWNLOAD
-    UPDATE
     DELETE
-    REVOKE  # 使一个文件失效，之后的知识治理不会使用实效的文件
-    RECOVER  # 将实效的文件恢复到可使用状态
 ```
 
 ## 约束

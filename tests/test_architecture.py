@@ -28,6 +28,44 @@ def test_source_imports_respect_module_boundaries() -> None:
     assert violations == [], "发现越界依赖：\n" + "\n".join(violations)
 
 
+def test_board_delete_does_not_manage_global_snips() -> None:
+    """Board service/repository 不得重新引入全局 Snip 查询或 SQL 级联。"""
+
+    service_tree = ast.parse(
+        (PACKAGE_ROOT / "board/service.py").read_text(encoding="utf-8")
+    )
+    snip_attributes = [
+        node.lineno
+        for node in ast.walk(service_tree)
+        if isinstance(node, ast.Attribute) and node.attr == "snips"
+    ]
+    assert snip_attributes == []
+
+    repository_tree = ast.parse(
+        (PACKAGE_ROOT / "board/persistence/sqlite/repository.py").read_text(
+            encoding="utf-8"
+        )
+    )
+    snip_sql = [
+        node.value
+        for node in ast.walk(repository_tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and "snips" in node.value.lower()
+    ]
+    assert snip_sql == []
+
+
+def test_item_composition_uses_internal_file_port_without_public_file_router() -> None:
+    """Item 应通过内部端口组合文件能力，应用不得保留独立文件路由。"""
+
+    item_service = PACKAGE_ROOT / "board/item/service.py"
+    imported = {module for _, module in _imported_modules(item_service)}
+    assert "underrevision.board.item.ports.file" in imported
+    assert "underrevision.board.file.service" not in imported
+    assert not (PACKAGE_ROOT / "board/file/api/routes.py").exists()
+
+
 def _imported_modules(source_file: Path) -> list[tuple[int, str]]:
     """解析文件中的绝对和相对 import，返回行号与完整模块名。"""
 

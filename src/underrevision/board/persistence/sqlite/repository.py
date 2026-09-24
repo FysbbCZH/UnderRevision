@@ -52,8 +52,9 @@ class SQLiteBoardRepository(BoardRepository):
                 parent_directory_id,
                 directory_name,
                 creator_id,
-                created_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                created_at,
+                deleted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL)
             """,
             (
                 root_directory.dir_id,
@@ -83,6 +84,7 @@ class SQLiteBoardRepository(BoardRepository):
             JOIN directories AS d
               ON d.board_id = b.board_id
              AND d.parent_directory_id IS NULL
+             AND d.deleted_at IS NULL
             WHERE b.board_id = ? AND b.creator_id = ?
             """,
             (board_id, creator_id),
@@ -105,6 +107,7 @@ class SQLiteBoardRepository(BoardRepository):
             JOIN directories AS d
               ON d.board_id = b.board_id
              AND d.parent_directory_id IS NULL
+             AND d.deleted_at IS NULL
             WHERE b.creator_id = ?
             ORDER BY b.created_at DESC, b.board_id ASC
             """,
@@ -152,6 +155,7 @@ class SQLiteBoardRepository(BoardRepository):
                 SELECT 1
                   FROM directories
                  WHERE board_id = ? AND parent_directory_id IS NOT NULL
+                   AND deleted_at IS NULL
             ) AS has_content
             """,
             (board_id,),
@@ -164,7 +168,7 @@ class SQLiteBoardRepository(BoardRepository):
         return has_content
 
     def delete(self, board_id: str, creator_id: str) -> bool:
-        """删除根目录后删除当前用户的 Board。"""
+        """按外键依赖顺序物理删除已通过空判断的 Board 聚合。"""
 
         exists = self._connection.execute(
             "SELECT 1 FROM boards WHERE board_id = ? AND creator_id = ?",
@@ -177,6 +181,11 @@ class SQLiteBoardRepository(BoardRepository):
             )
             return False
 
+        # 仅清理 Board 自身的逻辑资源；全局 Snip 的生命周期由维护任务负责。
+        self._connection.execute(
+            "DELETE FROM items WHERE board_id = ?",
+            (board_id,),
+        )
         self._connection.execute(
             "DELETE FROM directories WHERE board_id = ?",
             (board_id,),

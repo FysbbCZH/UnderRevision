@@ -36,10 +36,14 @@ class BoardService:
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
         event_logger: EventLogger | None = None,
+        mutation_unit_of_work_factory: Callable[[], BoardUnitOfWork] | None = None,
     ) -> None:
         """注入事务、身份、可测试基础能力和事件记录端口。"""
 
         self._unit_of_work_factory = unit_of_work_factory
+        self._mutation_unit_of_work_factory = (
+            mutation_unit_of_work_factory or unit_of_work_factory
+        )
         self._current_user = current_user
         self._id_factory = id_factory or (lambda: str(uuid4()))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -67,7 +71,7 @@ class BoardService:
                 )
                 timestamp = _format_timestamp(self._clock())
 
-                with self._unit_of_work_factory() as unit_of_work:
+                with self._mutation_unit_of_work_factory() as unit_of_work:
                     unit_of_work.boards.add(board, root_directory, timestamp)
                     unit_of_work.commit()
 
@@ -129,7 +133,7 @@ class BoardService:
             try:
                 normalized_name = _normalize_board_name(board_name)
                 timestamp = _format_timestamp(self._clock())
-                with self._unit_of_work_factory() as unit_of_work:
+                with self._mutation_unit_of_work_factory() as unit_of_work:
                     record = unit_of_work.boards.update_name(
                         board_id,
                         self._current_user.user_id,
@@ -153,7 +157,7 @@ class BoardService:
         with trace_scope():
             self._record("board.delete.started", source_model)
             try:
-                with self._unit_of_work_factory() as unit_of_work:
+                with self._mutation_unit_of_work_factory() as unit_of_work:
                     record = unit_of_work.boards.get(
                         board_id,
                         self._current_user.user_id,
@@ -161,8 +165,13 @@ class BoardService:
                     if record is None:
                         raise BoardNotFoundError("Board 不存在")
 
-                    # 当前仅能识别目录内容；后续新增 Item 等实体时必须扩展此检查。
-                    if unit_of_work.boards.has_non_root_directories(board_id):
+                    if (
+                        unit_of_work.boards.has_non_root_directories(board_id)
+                        or unit_of_work.items.list_active(
+                            board_id,
+                            self._current_user.user_id,
+                        )
+                    ):
                         raise BoardNotEmptyError("Board 不是空的，不能删除")
                     if not unit_of_work.boards.delete(
                         board_id,

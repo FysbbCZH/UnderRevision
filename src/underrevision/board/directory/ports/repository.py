@@ -41,5 +41,11 @@ class DirectoryRepository(ABC):
         """原子更新非根目录名称与父目录并返回最新记录。"""
 
     @abstractmethod
-    def delete(self, board_id: str, creator_id: str, dir_id: str) -> bool:
-        """递归删除指定目录；不存在或不可见时返回 False。"""
+    def delete(
+        self,
+        board_id: str,
+        creator_id: str,
+        dir_id: str,
+        deleted_at: str | None = None,
+    ) -> bool:
+        """递归标记目录墓碑；不存在或不可见时返回 False。"""

@@ -15,6 +15,18 @@ from underrevision.board.persistence.sqlite.schema import initialize_board_schem
 from underrevision.board.persistence.sqlite.unit_of_work import SQLiteUnitOfWork
 from underrevision.board.service import BoardService
 from underrevision.database.sqlite import SQLiteDB
+from underrevision.models.board.item import (
+    BoardCategory,
+    Item,
+    ItemSourceType,
+    ItemStatus,
+)
+from underrevision.models.board.snip import (
+    Snip,
+    SnipSource,
+    SnipStatus,
+    SnipType,
+)
 
 
 def _service(tmp_path: Path) -> tuple[BoardService, SQLiteDB]:
@@ -140,3 +152,64 @@ def test_delete_non_empty_board_is_rejected(tmp_path: Path) -> None:
         service.delete_board(created.board.board_id)
 
     assert service.get_board(created.board.board_id) == created
+
+
+def test_delete_board_checks_active_items_and_preserves_global_snip(
+    tmp_path: Path,
+) -> None:
+    """活动 Item 阻止删除；Item 墓碑可清理但全局 Snip 必须保留。"""
+
+    service, database = _service(tmp_path)
+    created = service.create_board("Protected by item")
+    board_id = created.board.board_id
+    with SQLiteUnitOfWork(database) as unit_of_work:
+        snip = Snip(
+            "snip-1",
+            SnipType.FILE,
+            SnipSource.LOCAL,
+            "a" * 64,
+            "paper.txt",
+            4,
+            "snip/files/paper.txt",
+            SnipStatus.ACTIVE,
+            datetime(2026, 9, 22, tzinfo=timezone.utc),
+        )
+        unit_of_work.snips.add(snip)
+        unit_of_work.items.add(
+            Item(
+                "item-1",
+                "Paper",
+                ItemSourceType.SNIP,
+                snip.snip_id,
+                (BoardCategory.ALL,),
+                created.root_directory_id,
+                board_id,
+                "dev123456",
+                ItemStatus.ACTIVE,
+                "revision-1",
+            ),
+            "2026-09-22T00:00:00+00:00",
+        )
+        unit_of_work.commit()
+
+    with pytest.raises(BoardNotEmptyError):
+        service.delete_board(board_id)
+
+    connection = database.connect()
+    try:
+        connection.execute("BEGIN")
+        connection.execute("UPDATE items SET status = 'DELETE' WHERE board_id = ?", (board_id,))
+        connection.commit()
+    finally:
+        connection.close()
+    service.delete_board(board_id)
+    connection = database.connect()
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) AS count FROM items WHERE board_id = ?", (board_id,)
+        ).fetchone()["count"] == 0
+        assert connection.execute(
+            "SELECT status FROM snips WHERE snip_id = ?", (snip.snip_id,)
+        ).fetchone()["status"] == "ACTIVE"
+    finally:
+        connection.close()

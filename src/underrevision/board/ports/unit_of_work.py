@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Protocol, Self
 
 from underrevision.board.directory.ports.repository import DirectoryRepository
+from underrevision.board.file.ports.repository import SnipRepository
+from underrevision.board.item.ports.repository import ItemRepository
 from underrevision.board.ports.repository import BoardRepository
 
 
@@ -13,6 +15,8 @@ class BoardUnitOfWork(Protocol):
 
     boards: BoardRepository
     directories: DirectoryRepository
+    items: ItemRepository
+    snips: SnipRepository
 
     def __enter__(self) -> Self:
         """进入事务上下文。"""

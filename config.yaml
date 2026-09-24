@@ -4,3 +4,12 @@ db_config:
     path: underrevision.db
 board_config:
   max_directory_depth: 20
+objectStorage_config:
+  provider: local
+  local:
+    path: objects
+object_config:
+  grace_period:
+    snip: 30
+file_config:
+  max_text_size_bytes: 20971520

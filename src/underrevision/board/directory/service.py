@@ -43,16 +43,22 @@ class DirectoryService:
         id_factory: Callable[[], str] | None = None,
         clock: Callable[[], datetime] | None = None,
         event_logger: EventLogger | None = None,
+        mutation_unit_of_work_factory: Callable[[], BoardUnitOfWork] | None = None,
+        revision_factory: Callable[[], str] | None = None,
     ) -> None:
         """注入事务、深度上限、身份以及可测试基础能力。"""
 
         if max_directory_depth < 1:
             raise ValueError("max_directory_depth 必须大于等于 1")
         self._unit_of_work_factory = unit_of_work_factory
+        self._mutation_unit_of_work_factory = (
+            mutation_unit_of_work_factory or unit_of_work_factory
+        )
         self._max_directory_depth = max_directory_depth
         self._current_user = current_user
         self._id_factory = id_factory or (lambda: str(uuid4()))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._revision_factory = revision_factory or (lambda: str(uuid4()))
         self._event_logger = event_logger
 
     def create_directory(
@@ -68,7 +74,7 @@ class DirectoryService:
             self._record("directory.create.started", source)
             try:
                 normalized_name = _normalize_directory_name(dir_name)
-                with self._unit_of_work_factory() as unit_of_work:
+                with self._mutation_unit_of_work_factory() as unit_of_work:
                     directories, root = self._load_board_state(unit_of_work, board_id)
                     parent = self._resolve_parent(directories, root, parent_id)
                     _ensure_unique_name(directories, parent.dir_id, normalized_name)
@@ -167,8 +173,12 @@ class DirectoryService:
         with trace_scope():
             self._record("directory.delete.started", source)
             try:
-                with self._unit_of_work_factory() as unit_of_work:
+                with self._mutation_unit_of_work_factory() as unit_of_work:
                     self._require_board(unit_of_work, board_id)
+                    directories = unit_of_work.directories.list_all(
+                        board_id,
+                        self._current_user.user_id,
+                    )
                     current = unit_of_work.directories.get(
                         board_id,
                         self._current_user.user_id,
@@ -176,10 +186,20 @@ class DirectoryService:
                     )
                     if current is None or current.parent_id is None:
                         raise DirectoryNotFoundError("目录不存在")
+                    directory_ids = _subtree_ids(current.dir_id, directories)
+                    timestamp = _format_timestamp(self._clock())
+                    unit_of_work.items.mark_directories_deleted(
+                        board_id,
+                        self._current_user.user_id,
+                        directory_ids,
+                        self._revision_factory(),
+                        timestamp,
+                    )
                     if not unit_of_work.directories.delete(
                         board_id,
                         self._current_user.user_id,
                         dir_id,
+                        timestamp,
                     ):
                         raise DirectoryNotFoundError("目录不存在")
                     unit_of_work.commit()
@@ -197,7 +217,7 @@ class DirectoryService:
     ) -> DirectoryView:
         """在一个 Unit of Work 内完成修改所需的全部校验和写入。"""
 
-        with self._unit_of_work_factory() as unit_of_work:
+        with self._mutation_unit_of_work_factory() as unit_of_work:
             directories, root = self._load_board_state(unit_of_work, board_id)
             by_id = {directory.dir_id: directory for directory in directories}
             current = by_id.get(dir_id)
@@ -374,6 +394,12 @@ def _descendant_ids(dir_id: str, directories: list[Directory]) -> set[str]:
         descendants.add(child_id)
         stack.extend(children.get(child_id, []))
     return descendants
+
+
+def _subtree_ids(dir_id: str, directories: list[Directory]) -> tuple[str, ...]:
+    """稳定返回目标目录及其全部活动后代 ID。"""
+
+    return tuple(sorted({dir_id, *_descendant_ids(dir_id, directories)}))
 
 
 def _subtree_height(dir_id: str, directories: list[Directory]) -> int:

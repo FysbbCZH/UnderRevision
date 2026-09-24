@@ -15,6 +15,9 @@ DEFAULT_RUNNING_MODE = "local"
 DEFAULT_CONFIG_FILE = "config.yaml"
 DEFAULT_DATA_DIRECTORY = ".data"
 DEFAULT_MAX_DIRECTORY_DEPTH = 20
+DEFAULT_OBJECT_STORAGE_DIRECTORY = "objects"
+DEFAULT_SNIP_GRACE_PERIOD_SECONDS = 30
+DEFAULT_MAX_TEXT_FILE_SIZE_BYTES = 20 * 1024 * 1024
 
 
 class ConfigError(ValueError):
@@ -30,12 +33,23 @@ class AppConfig:
     database_provider: str
     database_path: Path
     max_directory_depth: int = DEFAULT_MAX_DIRECTORY_DEPTH
+    object_storage_provider: str = "local"
+    object_storage_path: Path | None = None
+    snip_grace_period_seconds: int = DEFAULT_SNIP_GRACE_PERIOD_SECONDS
+    max_text_file_size_bytes: int = DEFAULT_MAX_TEXT_FILE_SIZE_BYTES
+
+    @property
+    def resolved_object_storage_path(self) -> Path:
+        """返回本地对象存储根目录，并兼容测试中的最小配置构造。"""
+
+        return self.object_storage_path or (self.data_root / DEFAULT_OBJECT_STORAGE_DIRECTORY)
 
     def prepare_directories(self) -> None:
-        """创建数据根目录与数据库父目录。"""
+        """创建数据根目录、数据库父目录和本地对象存储目录。"""
 
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.resolved_object_storage_path.mkdir(parents=True, exist_ok=True)
 
 
 def load_config(
@@ -56,10 +70,28 @@ def load_config(
     raw_config = _load_yaml(yaml_path)
     sqlite_relative_path = _read_sqlite_path(raw_config)
     max_directory_depth = _read_max_directory_depth(raw_config)
+    object_storage_relative_path = _read_object_storage_path(raw_config)
+    snip_grace_period_seconds = _read_positive_integer(
+        raw_config,
+        section_path=("object_config", "grace_period"),
+        field_name="snip",
+        default=DEFAULT_SNIP_GRACE_PERIOD_SECONDS,
+    )
+    max_text_file_size_bytes = _read_positive_integer(
+        raw_config,
+        section_path=("file_config",),
+        field_name="max_text_size_bytes",
+        default=DEFAULT_MAX_TEXT_FILE_SIZE_BYTES,
+    )
     database_path = _resolve_child_path(
         data_root,
         sqlite_relative_path,
         field_name="db_config.sqlite.path",
+    )
+    object_storage_path = _resolve_child_path(
+        data_root,
+        object_storage_relative_path,
+        field_name="objectStorage_config.local.path",
     )
 
     # 规范要求 local 模式直接回退到 SQLite，不受 provider 配置值影响。
@@ -69,6 +101,10 @@ def load_config(
         database_provider="sqlite",
         database_path=database_path,
         max_directory_depth=max_directory_depth,
+        object_storage_provider="local",
+        object_storage_path=object_storage_path,
+        snip_grace_period_seconds=snip_grace_period_seconds,
+        max_text_file_size_bytes=max_text_file_size_bytes,
     )
 
 
@@ -135,6 +171,51 @@ def _read_max_directory_depth(config: Mapping[str, Any]) -> int:
     # bool 是 int 的子类，必须显式排除，避免 true 被解释为 1。
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError("board_config.max_directory_depth 必须是大于等于 1 的整数")
+    return value
+
+
+def _read_object_storage_path(config: Mapping[str, Any]) -> str:
+    """读取本地对象存储相对路径；未配置时使用 objects。"""
+
+    storage_config = config.get("objectStorage_config")
+    if storage_config is None:
+        return DEFAULT_OBJECT_STORAGE_DIRECTORY
+    if not isinstance(storage_config, Mapping):
+        raise ConfigError("objectStorage_config 必须是映射")
+    local_config = storage_config.get("local")
+    if local_config is None:
+        return DEFAULT_OBJECT_STORAGE_DIRECTORY
+    if not isinstance(local_config, Mapping):
+        raise ConfigError("objectStorage_config.local 必须是映射")
+    value = local_config.get("path", DEFAULT_OBJECT_STORAGE_DIRECTORY)
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError("objectStorage_config.local.path 必须是非空字符串")
+    return value.strip()
+
+
+def _read_positive_integer(
+    config: Mapping[str, Any],
+    section_path: tuple[str, ...],
+    field_name: str,
+    default: int,
+) -> int:
+    """读取可选的正整数配置，并显式拒绝布尔值。"""
+
+    current: object = config
+    for section_name in section_path:
+        if not isinstance(current, Mapping):
+            dotted = ".".join(section_path)
+            raise ConfigError(f"{dotted} 必须是映射")
+        current = current.get(section_name)
+        if current is None:
+            return default
+    if not isinstance(current, Mapping):
+        dotted = ".".join(section_path)
+        raise ConfigError(f"{dotted} 必须是映射")
+    value = current.get(field_name, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        dotted = ".".join((*section_path, field_name))
+        raise ConfigError(f"{dotted} 必须是大于等于 1 的整数")
     return value
 
 
