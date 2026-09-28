@@ -175,6 +175,8 @@ def _to_json_value(value: object, field_name: str | None = None) -> object:
         return _REDACTED
     if isinstance(value, Enum):
         return _to_json_value(value.value, field_name)
+    if isinstance(value, datetime):
+        return _format_timestamp(value)
     if value is None or isinstance(value, str | int | float | bool):
         return value
     if is_dataclass(value) and not isinstance(value, type):

@@ -18,10 +18,13 @@ from underrevision.board.file.errors import (
     InvalidItemFileRequestError,
     SnipNotActiveError,
 )
+from underrevision.board.file.format import (
+    validate_stored_chunks,
+    validate_upload_chunks,
+)
 from underrevision.board.file.models import FileManageContext, Operation, PreparedFile
 from underrevision.board.file.ports.object_storage import (
     ObjectAlreadyExistsError,
-    ObjectContentTypeError,
     ObjectIntegrityError,
     ObjectNotFoundError,
     ObjectStorageBase,
@@ -97,16 +100,12 @@ class FileService:
                 if not reusable:
                     await self._object_storage.put_if_absent(
                         context.object_key,
-                        chunks,
+                        validate_upload_chunks(normalized_name, chunks),
                         context.finger_print,
                         size,
                         self._max_text_file_size,
                     )
                 result = PreparedFile(context=context, size=size)
-            except ObjectContentTypeError as error:
-                domain_error = InvalidItemFileRequestError(str(error))
-                self._record_failure("file.prepare.failed", context, domain_error)
-                raise domain_error from error
             except ObjectIntegrityError as error:
                 domain_error = FileIntegrityMismatchError(str(error))
                 self._record_failure("file.prepare.failed", context, domain_error)
@@ -244,6 +243,7 @@ class FileService:
                 return False
             if not object_complete:
                 raise FileObjectUnavailableError("既有文件对象缺失或损坏")
+            self._validate_existing_format(current)
             return True
 
     def _object_matches(self, snip: Snip) -> bool:
@@ -254,6 +254,18 @@ class FileService:
         except ObjectNotFoundError:
             return False
         return metadata.size == snip.size and metadata.finger_print == snip.finger_print
+
+    def _validate_existing_format(self, snip: Snip) -> None:
+        """复核既有对象格式，不读取或信任重复请求的上传体。"""
+
+        try:
+            validate_stored_chunks(
+                snip.name,
+                self._object_storage.open_read(snip.object_key),
+            )
+        except ObjectNotFoundError as error:
+            # stat 与实际读取之间对象仍可能被并发清理，需要稳定收敛为不可用。
+            raise FileObjectUnavailableError("文件对象不存在") from error
 
     def _require_board(self, unit_of_work: BoardUnitOfWork, board_id: str) -> None:
         """要求当前用户可以访问 Board。"""

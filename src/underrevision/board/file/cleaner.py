@@ -47,14 +47,13 @@ class SnipMaintenance:
         clock: Callable[[], datetime] | None = None,
         event_logger: EventLogger | None = None,
         batch_size: int = DEFAULT_BATCH_SIZE,
-        poll_interval_seconds: float = 5.0,
     ) -> None:
         """注入读写事务、对象存储、宽限期和调度参数。"""
 
         if grace_period_seconds < 1:
             raise ValueError("Snip 宽限期必须大于等于 1 秒")
-        if batch_size < 1 or poll_interval_seconds <= 0:
-            raise ValueError("维护批次和轮询间隔必须为正数")
+        if batch_size < 1:
+            raise ValueError("维护批次必须为正数")
         self._unit_of_work_factory = unit_of_work_factory
         self._mutation_unit_of_work_factory = mutation_unit_of_work_factory
         self._object_storage = object_storage
@@ -64,7 +63,8 @@ class SnipMaintenance:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_logger = event_logger
         self._batch_size = batch_size
-        self._poll_interval_seconds = poll_interval_seconds
+        # 扫描频率与生命周期宽限期保持一致，避免空闲系统频繁扫描和刷写事件日志。
+        self._poll_interval_seconds = float(grace_period_seconds)
 
     async def run_forever(self) -> None:
         """在线程中运行同步维护轮次，并响应应用关闭取消。"""

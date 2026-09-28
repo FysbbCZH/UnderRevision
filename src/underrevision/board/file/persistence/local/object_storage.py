@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import hashlib
 import os
 import tempfile
@@ -13,7 +12,6 @@ from pathlib import Path, PurePosixPath
 from underrevision.board.file.ports.object_storage import (
     InvalidObjectKeyError,
     ObjectAlreadyExistsError,
-    ObjectContentTypeError,
     ObjectIntegrityError,
     ObjectNotFoundError,
     ObjectWriteResult,
@@ -51,7 +49,7 @@ class LocalObjectStorage(ObjectStorageBase):
         expected_size: int,
         max_size: int,
     ) -> ObjectWriteResult:
-        """流式写入 UTF-8 文本，校验后以硬链接原子首胜提交。"""
+        """流式写入 Blob，校验完整性后以硬链接原子首胜提交。"""
 
         target = self._resolve_key(object_key)
         self._record("object_storage.put.started", {"object_key": object_key})
@@ -65,7 +63,6 @@ class LocalObjectStorage(ObjectStorageBase):
         temporary_path = Path(temporary_name)
         digest = hashlib.sha256()
         size = 0
-        decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
         try:
             with os.fdopen(file_descriptor, "wb") as output:
                 async for chunk in chunks:
@@ -75,17 +72,7 @@ class LocalObjectStorage(ObjectStorageBase):
                     if size > max_size:
                         raise ObjectIntegrityError("文件超过允许的大小")
                     digest.update(chunk)
-                    try:
-                        decoder.decode(chunk, final=False)
-                    except UnicodeDecodeError as error:
-                        raise ObjectContentTypeError("文件内容不是 UTF-8 文本") from error
                     await asyncio.to_thread(output.write, chunk)
-                try:
-                    decoder.decode(b"", final=True)
-                except UnicodeDecodeError as error:
-                    raise ObjectContentTypeError(
-                        "文件内容不是完整的 UTF-8 文本"
-                    ) from error
                 await asyncio.to_thread(output.flush)
                 await asyncio.to_thread(os.fsync, output.fileno())
 

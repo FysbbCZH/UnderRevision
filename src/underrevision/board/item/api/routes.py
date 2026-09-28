@@ -19,6 +19,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 
+from underrevision.board.file.format import content_type_for_file_name
 from underrevision.board.file.service import FileService
 from underrevision.board.item.api.schemas import (
     ItemDirectoryTreeResponse,
@@ -122,7 +123,7 @@ def download_item_content(
     encoded_name = quote(snip.name, safe="")
     return StreamingResponse(
         chunks,
-        media_type="text/plain; charset=utf-8",
+        media_type=content_type_for_file_name(snip.name),
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
             "Content-Length": str(snip.size),

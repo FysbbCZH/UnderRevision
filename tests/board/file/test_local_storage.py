@@ -77,15 +77,34 @@ def test_object_key_must_stay_inside_root(tmp_path: Path, key: str) -> None:
         storage.exists(key)
 
 
-def test_put_rejects_non_text_size_and_hash_mismatch(tmp_path: Path) -> None:
-    """内容类型、大小和指纹任一不匹配都不能留下对象或临时文件。"""
+def test_put_accepts_opaque_binary_blob(tmp_path: Path) -> None:
+    """对象存储只处理 Blob，不承担文件领域的格式判断。"""
+
+    storage = LocalObjectStorage(tmp_path / "objects")
+    content = b"\xff\x00\x89PNG"
+    key = "snip/files/hash-binary.bin"
+
+    result = asyncio.run(
+        storage.put_if_absent(
+            key,
+            _chunks(content),
+            _finger_print(content),
+            len(content),
+            1024,
+        )
+    )
+
+    assert result.created
+    assert b"".join(storage.open_read(key)) == content
+
+
+def test_put_rejects_size_and_hash_mismatch(tmp_path: Path) -> None:
+    """大小或指纹不匹配时不能留下对象或临时文件。"""
 
     storage_root = tmp_path / "objects"
     storage = LocalObjectStorage(storage_root)
     key = "snip/files/hash-paper.txt"
 
-    with pytest.raises(ObjectIntegrityError):
-        asyncio.run(storage.put_if_absent(key, _chunks(b"\xff"), "0" * 64, 1, 1024))
     with pytest.raises(ObjectIntegrityError):
         asyncio.run(
             storage.put_if_absent(

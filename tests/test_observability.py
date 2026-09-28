@@ -6,6 +6,12 @@ from datetime import datetime, timezone
 from io import StringIO
 
 from underrevision.models.board.board import Board, BoardRecord
+from underrevision.models.board.snip import (
+    Snip,
+    SnipSource,
+    SnipStatus,
+    SnipType,
+)
 from underrevision.observability.context import current_trace_id, trace_scope
 from underrevision.observability.json_logger import JsonEventLogger
 from underrevision.observability.ports import safe_record_event
@@ -72,6 +78,32 @@ def test_json_event_redacts_sensitive_fields() -> None:
         "file_content": "[REDACTED]",
         "name": "safe",
     }
+
+
+def test_json_event_serializes_snip_datetime() -> None:
+    """Snip 清理事件应将更新时间序列化为统一时区的 ISO 8601 字符串。"""
+
+    output = StringIO()
+    fallback = StringIO()
+    logger = JsonEventLogger.to_stream(output, fallback_stream=fallback)
+    snip = Snip(
+        snip_id="snip-1",
+        type=SnipType.FILE,
+        source=SnipSource.LOCAL,
+        finger_print="a" * 64,
+        name="paper.txt",
+        size=4,
+        object_key=f"snip/files/{'a' * 64}-paper.txt",
+        status=SnipStatus.ACTIVE,
+        update_at=datetime(2026, 9, 28, 3, 17, 16, 210_000, tzinfo=timezone.utc),
+    )
+
+    with trace_scope("trace-snip-cleanup"):
+        logger.record("snip.cleanup.active.revoked", "system", snip)
+
+    event = json.loads(output.getvalue())
+    assert event["domain_model"]["update_at"] == "2026-09-28T11:17:16.210+08:00"
+    assert fallback.getvalue() == ""
 
 
 def test_error_event_includes_stable_error_code() -> None:

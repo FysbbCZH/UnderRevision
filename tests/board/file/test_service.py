@@ -26,7 +26,7 @@ from underrevision.models.board.item import (
     ItemSourceType,
     ItemStatus,
 )
-from underrevision.models.board.snip import SnipStatus
+from underrevision.models.board.snip import Snip, SnipSource, SnipStatus, SnipType
 
 
 NOW = datetime(2026, 9, 25, tzinfo=timezone.utc)
@@ -118,6 +118,84 @@ def test_prepare_then_converge_creates_and_reuses_snip(tmp_path: Path) -> None:
     assert first.status is SnipStatus.ACTIVE
     assert first.object_key == f"snip/files/{fingerprint}-paper.txt"
     assert storage.exists(first.object_key)
+
+
+@pytest.mark.parametrize(
+    ("file_name", "content"),
+    [
+        ("paper.pdf", b"%PDF-1.7\nbody"),
+        ("paper.doc", bytes.fromhex("D0 CF 11 E0 A1 B1 1A E1") + b"body"),
+        ("paper.docx", b"PK\x03\x04archive"),
+    ],
+)
+def test_prepare_accepts_supported_binary_documents(
+    tmp_path: Path,
+    file_name: str,
+    content: bytes,
+) -> None:
+    """PDF、DOC、DOCX 应复用同一对象优先上传生命周期。"""
+
+    service, database, storage = _service(tmp_path)
+    prepared = asyncio.run(
+        service.prepare_file(
+            file_name,
+            _finger_print(content),
+            len(content),
+            _chunks(content),
+        )
+    )
+
+    snip = _converge(service, database, prepared)
+
+    assert snip.name == file_name
+    assert b"".join(storage.open_read(snip.object_key)) == content
+
+
+def test_prepare_rejects_invalid_existing_document_format(tmp_path: Path) -> None:
+    """历史伪装对象不得在复用路径继续创建新 Item。"""
+
+    service, database, storage = _service(tmp_path)
+    content = b"legacy text"
+    fingerprint = _finger_print(content)
+    object_key = f"snip/files/{fingerprint}-paper.pdf"
+    asyncio.run(
+        storage.put_if_absent(
+            object_key,
+            _chunks(content),
+            fingerprint,
+            len(content),
+            1024,
+        )
+    )
+    with SQLiteUnitOfWork(database) as unit_of_work:
+        unit_of_work.snips.add(
+            Snip(
+                "legacy-snip",
+                SnipType.FILE,
+                SnipSource.LOCAL,
+                fingerprint,
+                "paper.pdf",
+                len(content),
+                object_key,
+                SnipStatus.ACTIVE,
+                NOW,
+            )
+        )
+        unit_of_work.commit()
+
+    async def unexpected_body():
+        raise AssertionError("既有对象格式校验不应读取重复请求体")
+        yield b""
+
+    with pytest.raises(InvalidItemFileRequestError):
+        asyncio.run(
+            service.prepare_file(
+                "paper.pdf",
+                fingerprint,
+                len(content),
+                unexpected_body(),
+            )
+        )
 
 
 def test_complete_revoked_snip_is_recovered_without_reupload(tmp_path: Path) -> None:

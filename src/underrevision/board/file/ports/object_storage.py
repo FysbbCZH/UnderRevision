@@ -16,11 +16,7 @@ class InvalidObjectKeyError(ObjectStorageError):
 
 
 class ObjectIntegrityError(ObjectStorageError):
-    """对象内容与声明的大小、指纹或文本类型不一致。"""
-
-
-class ObjectContentTypeError(ObjectIntegrityError):
-    """对象内容不是当前 MVP 支持的 UTF-8 文本。"""
+    """对象内容与声明的大小或指纹不一致。"""
 
 
 class ObjectAlreadyExistsError(ObjectStorageError):

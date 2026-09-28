@@ -29,6 +29,7 @@ def _create_item(
     *,
     item_name: str,
     file_name: str,
+    media_type: str = "text/plain",
 ):
     """使用 multipart Item 入口提交文件和元数据。"""
 
@@ -39,7 +40,7 @@ def _create_item(
             "finger_print": _finger_print(content),
             "size": str(len(content)),
         },
-        files={"file": (file_name, content, "text/plain")},
+        files={"file": (file_name, content, media_type)},
     )
 
 
@@ -89,6 +90,48 @@ def test_item_create_reuses_file_and_supports_download(
     assert "%E8%AE%BA%E6%96%87%20%E7%A9%BA%E6%A0%BC.txt" in downloaded.headers[
         "content-disposition"
     ]
+
+
+def test_supported_binary_documents_upload_and_download_exact_bytes(
+    client: TestClient,
+) -> None:
+    """PDF、DOC、DOCX 应忽略自报 MIME，并按格式返回原始字节。"""
+
+    board_id = _create_board(client, "Binary documents")
+    documents = (
+        ("paper.pdf", b"%PDF-1.7\nbody", "text/plain", "application/pdf"),
+        (
+            "paper.doc",
+            bytes.fromhex("D0 CF 11 E0 A1 B1 1A E1") + b"body",
+            "application/octet-stream",
+            "application/msword",
+        ),
+        (
+            "paper.docx",
+            b"PK\x03\x04archive",
+            "application/zip",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+    )
+
+    for file_name, content, reported_type, expected_type in documents:
+        created = _create_item(
+            client,
+            board_id,
+            content,
+            item_name=file_name,
+            file_name=file_name,
+            media_type=reported_type,
+        )
+        assert created.status_code == 201
+
+        downloaded = client.get(
+            f"/api/v1/boards/{board_id}/items/{created.json()['item_id']}/content"
+        )
+        assert downloaded.status_code == 200
+        assert downloaded.content == content
+        assert downloaded.headers["content-type"] == expected_type
+        assert downloaded.headers["content-length"] == str(len(content))
 
 
 def test_no_standalone_file_or_snip_routes(
@@ -160,7 +203,13 @@ def test_file_errors_use_stable_item_contracts(client: TestClient) -> None:
     content = b"expected"
     base_url = f"/api/v1/boards/{board_id}/items/files"
 
-    def upload(file_name: str, body: bytes, fingerprint: str, size: int):
+    def upload(
+        file_name: str,
+        body: bytes,
+        fingerprint: str,
+        size: int,
+        media_type: str = "text/plain",
+    ):
         return client.post(
             base_url,
             data={
@@ -168,12 +217,20 @@ def test_file_errors_use_stable_item_contracts(client: TestClient) -> None:
                 "finger_print": fingerprint,
                 "size": str(size),
             },
-            files={"file": (file_name, body, "text/plain")},
+            files={"file": (file_name, body, media_type)},
         )
 
     unsafe = upload("../paper.txt", content, _finger_print(content), len(content))
     mismatch = upload("paper.txt", b"different", _finger_print(content), len(content))
     non_text = upload("binary.txt", b"\xff", _finger_print(b"\xff"), 1)
+    fake_pdf_body = b"plain text"
+    fake_pdf = upload(
+        "paper.pdf",
+        fake_pdf_body,
+        _finger_print(fake_pdf_body),
+        len(fake_pdf_body),
+        "application/pdf",
+    )
     bad_fingerprint = upload("paper.txt", content, "bad", len(content))
 
     assert unsafe.status_code == 422
@@ -182,5 +239,7 @@ def test_file_errors_use_stable_item_contracts(client: TestClient) -> None:
     assert mismatch.json()["error"]["code"] == "FILE_INTEGRITY_MISMATCH"
     assert non_text.status_code == 422
     assert non_text.json()["error"]["code"] == "INVALID_ITEM_FILE_REQUEST"
+    assert fake_pdf.status_code == 422
+    assert fake_pdf.json()["error"]["code"] == "INVALID_ITEM_FILE_REQUEST"
     assert bad_fingerprint.status_code == 422
     assert bad_fingerprint.json()["error"]["code"] == "INVALID_ITEM_FILE_REQUEST"

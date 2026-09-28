@@ -59,7 +59,7 @@ async def _not_active_handler(request: Request, error: Exception) -> JSONRespons
 
 
 async def _integrity_handler(request: Request, error: Exception) -> JSONResponse:
-    """把内容大小、指纹或编码错误映射为 422。"""
+    """把内容大小或指纹错误映射为 422。"""
 
     return _response(
         request,

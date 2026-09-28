@@ -112,10 +112,6 @@ def create_app(
         object_storage,
         resolved_config.snip_grace_period_seconds,
         event_logger=resolved_event_logger,
-        poll_interval_seconds=min(
-            5.0,
-            float(resolved_config.snip_grace_period_seconds),
-        ),
     )
 
     @asynccontextmanager

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from underrevision.board.file.cleaner import SnipMaintenance
 from underrevision.board.file.persistence.local.object_storage import LocalObjectStorage
@@ -272,3 +275,32 @@ def test_maintenance_continues_after_one_delete_failure(tmp_path: Path) -> None:
 
     assert _status(database, "snip-a") is SnipStatus.REVOKE
     assert _status(database, "snip-b") is SnipStatus.DELETE
+
+
+def test_maintenance_uses_grace_period_as_scan_interval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """每轮维护后应等待完整宽限期，避免后台任务频繁空扫描。"""
+
+    database, storage = _seed(tmp_path)
+    sleep_intervals: list[float] = []
+
+    async def run_inline(function: Callable[[], None]) -> None:
+        """在测试线程直接执行一轮同步维护。"""
+
+        function()
+
+    async def stop_after_first_sleep(seconds: float) -> None:
+        """记录首个等待周期后终止无限循环。"""
+
+        sleep_intervals.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "to_thread", run_inline)
+    monkeypatch.setattr(asyncio, "sleep", stop_after_first_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_maintenance(database, storage).run_forever())
+
+    assert sleep_intervals == [30.0]
